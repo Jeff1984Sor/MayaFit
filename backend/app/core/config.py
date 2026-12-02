@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 from cryptography.fernet import Fernet
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Valores só de desenvolvimento: o validador recusa estes em hml/prod.
@@ -63,6 +63,9 @@ class Settings(BaseSettings):
     # Um banco por estúdio (liga sozinho quando o banco `mayafit_controle` existe; ver app/core/tenancy.py):
     # cada estúdio novo ganha o endereço <slug>.<dominio_base> (ex.: "mayafit.com.br"). Vazio = só domínios cadastrados.
     dominio_base: str | None = None
+    # Prefixo dos bancos do modo multi (controle, admin e um por estúdio). A homologação no mesmo servidor usa
+    # "mayafit_hml_" para não encostar nos bancos de produção ("mayafit_").
+    prefixo_banco: str = Field(default="mayafit_", pattern=r"^[a-z][a-z0-9_]{0,30}_$")
 
     # Dev: a API roda as tarefas periódicas em thread e aplica as migrations ao subir.
     # Produção: worker_embutido=false (o serviço app.worker faz) e migrations no deploy.

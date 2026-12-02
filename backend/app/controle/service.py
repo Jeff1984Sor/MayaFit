@@ -241,7 +241,9 @@ def dominio_padrao(slug: str) -> str | None:
 
 
 def nome_do_banco(slug: str) -> str:
-    return "mayafit_" + slug.replace("-", "_")
+    from app.core.config import settings
+
+    return settings.prefixo_banco + slug.replace("-", "_")
 
 
 def criar_banco(banco: str) -> None:

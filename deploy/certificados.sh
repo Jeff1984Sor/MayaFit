@@ -35,8 +35,9 @@ mkdir -p "$WEBROOT" "$ESTADO" /etc/nginx/snippets
 
 # ---------------------------------------------------------------- endereços
 HOSTS="$PRINCIPAL $ADMIN"
-if sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='mayafit_controle'" | grep -q 1; then
-  HOSTS="$HOSTS $(sudo -u postgres psql -d mayafit_controle -tAc \
+CONTROLE="$(val PREFIXO_BANCO)"; CONTROLE="${CONTROLE:-mayafit_}controle"
+if sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='$CONTROLE'" | grep -q 1; then
+  HOSTS="$HOSTS $(sudo -u postgres psql -d "$CONTROLE" -tAc \
     "SELECT d.host FROM dominio d JOIN cliente c ON c.id = d.cliente_id WHERE c.status <> 'inativo' ORDER BY d.id" | tr '\n' ' ')"
 fi
 HOSTS="$(echo "$HOSTS" | tr ' ' '\n' | grep -E '^[a-z0-9.-]+\.[a-z]{2,}$' | awk '!v[$0]++' | tr '\n' ' ')"

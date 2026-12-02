@@ -37,7 +37,7 @@ class EstudioNaoIdentificado(RuntimeError):
     """Pedido sem estúdio no modo multi: vira 401 "Sessão expirada" (main.py)."""
 
 
-BANCO_CONTROLE = "mayafit_controle"
+BANCO_CONTROLE = settings.prefixo_banco + "controle"
 
 _atual: contextvars.ContextVar[Estudio | None] = contextvars.ContextVar("estudio", default=None)
 _engines: dict[str, Engine] = {}

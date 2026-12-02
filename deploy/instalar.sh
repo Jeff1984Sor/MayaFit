@@ -4,6 +4,7 @@
 # Regra: não atualizar, reiniciar nem reconfigurar nada que já exista. Só acrescentar.
 #
 #   sudo ADMIN_EMAIL=voce@exemplo.com ADMIN_NOME="Seu Nome" bash instalar.sh prod
+#   sudo ADMIN_EMAIL=voce@exemplo.com bash instalar.sh hml     # homologação (branch develop, bancos mayafit_hml_*)
 #
 # Endereços (DNS já apontado para este servidor, inclusive o coringa *.DOMINIO_BASE):
 #   principal  mayafit.mayacorp.com.br         login de qualquer estúdio (o login acha o estúdio)
@@ -12,14 +13,16 @@
 #
 # Bancos (PostgreSQL deste servidor): mayafit_prod (principal, fica vazio), mayafit_controle (estúdios, planos,
 # cobrança) e mayafit_<slug> (um por estúdio, criado pelo próprio sistema: o usuário do banco ganha CREATEDB).
-# Só produção por enquanto: o controle e os bancos dos estúdios têm nome fixo (um ambiente multi por servidor).
+# Homologação no MESMO servidor: bancos com prefixo próprio (PREFIXO_BANCO=mayafit_hml_ → mayafit_hml_controle,
+# mayafit_hml_mayacorp, mayafit_hml_<slug>), portas e endereços próprios. Nada de produção é tocado.
 #
 set -euo pipefail
 
-AMB="${1:?informe o ambiente: prod}"
+AMB="${1:?informe o ambiente: prod ou hml}"
 case "$AMB" in
-  prod) BRANCH=main; API_PORTA=10061; WEB_PORTA=10062; BASE_DOM=mayafit.mayacorp.com.br ;;
-  *) echo "Só prod usa um banco por estúdio neste servidor (o banco de controle tem nome fixo)."; exit 1 ;;
+  prod) BRANCH=main; API_PORTA=10061; WEB_PORTA=10062; BASE_DOM=mayafit.mayacorp.com.br; PREFIXO=mayafit_ ;;
+  hml)  BRANCH=develop; API_PORTA=10071; WEB_PORTA=10072; BASE_DOM=hml-mayafit.mayacorp.com.br; PREFIXO=mayafit_hml_ ;;
+  *) echo "Ambiente inválido: $AMB (use prod ou hml)."; exit 1 ;;
 esac
 PRINCIPAL="${DOMINIO_PRINCIPAL:-$BASE_DOM}"
 ADMIN="${DOMINIO_ADMIN:-admin.$BASE_DOM}"
@@ -45,7 +48,7 @@ for p in "$API_PORTA" "$WEB_PORTA"; do
 done
 [ -e "$DIR" ] && { echo "    $DIR já existe. Para atualizar use: ./deploy/deploy.sh $AMB"; exit 1; }
 [ -e "/etc/nginx/sites-available/mayafit-$AMB" ] && { echo "    O site nginx mayafit-$AMB já existe. Abortado."; exit 1; }
-for b in "$BANCO" mayafit_controle mayafit_mayacorp; do
+for b in "$BANCO" "${PREFIXO}controle" "${PREFIXO}mayacorp"; do
   if sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='$b'" | grep -q 1; then
     echo "    O banco $b já existe. Abortado (não apago bancos)."; exit 1
   fi
@@ -96,6 +99,7 @@ WEB_PORTA=$WEB_PORTA
 DOMINIO_PRINCIPAL=$PRINCIPAL
 DOMINIO_ADMIN=$ADMIN
 DOMINIO_BASE=$BASE_DOM
+PREFIXO_BANCO=$PREFIXO
 ALLOWED_HOSTS=["$PRINCIPAL","$ADMIN","*.$BASE_DOM","127.0.0.1"]
 DATABASE_URL=postgresql+psycopg://$ROLE:$SENHA_BANCO@127.0.0.1:5432/$BANCO
 STORAGE_DIR=$DIR/backend/storage
@@ -127,14 +131,18 @@ echo "--- 7/9 Frontend: build"
 como "cd '$DIR/frontend' && npm ci --silent && npm run build >/dev/null"
 
 echo "--- 8/9 Serviços (systemd) — só acrescenta, não mexe nos existentes"
+# os modelos @ servem a todos os ambientes: se já existem (instalação de produção), ficam como estão
 for svc in api worker web certificados; do
+  [ -e "/etc/systemd/system/mayafit-$svc@.service" ] && continue
   sed "s|__BASE__|$BASE|g; s|__USUARIO__|$USUARIO|g; s|__NODE_DIR__|$NODE_DIR|g" "$DIR/deploy/systemd/mayafit-$svc@.service" \
     > "/etc/systemd/system/mayafit-$svc@.service"
 done
-cp "$DIR/deploy/systemd/mayafit-certificados@.timer" /etc/systemd/system/
+[ -e /etc/systemd/system/mayafit-certificados@.timer ] || cp "$DIR/deploy/systemd/mayafit-certificados@.timer" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now "mayafit-api@$AMB" "mayafit-worker@$AMB" "mayafit-web@$AMB"
-echo "0 2 * * * $USUARIO $DIR/deploy/backup.sh prod >> /home/$USUARIO/mayafit/backup.log 2>&1" > /etc/cron.d/mayafit-backup
+if [ "$AMB" = "prod" ]; then
+  echo "0 2 * * * $USUARIO $DIR/deploy/backup.sh prod >> /home/$USUARIO/mayafit/backup.log 2>&1" > /etc/cron.d/mayafit-backup
+fi
 
 echo "--- 9/9 nginx e HTTPS (principal, admin e cada estúdio; o timer cuida dos endereços novos)"
 bash "$DIR/deploy/certificados.sh" "$AMB"

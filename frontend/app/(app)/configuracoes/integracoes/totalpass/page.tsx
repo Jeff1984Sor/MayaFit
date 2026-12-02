@@ -1,7 +1,7 @@
 "use client";
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarSync, Copy, KeyRound, Loader2, PlugZap, Save, Webhook } from "lucide-react";
+import { BadgeCheck, CalendarSync, Copy, KeyRound, Loader2, PlugZap, Save, Webhook } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -51,6 +51,7 @@ function Formulario({ cfg, servicos, caminho }: { cfg: TotalpassConfig; servicos
   const editar = pode("integracoes.editar");
   const [f, setF] = useState({
     ativo: cfg.ativo,
+    ambiente: cfg.ambiente,
     place_id: cfg.place_id ?? "",
     criar_aluno_automatico: cfg.criar_aluno_automatico,
     somente_dia: cfg.somente_dia,
@@ -74,6 +75,7 @@ function Formulario({ cfg, servicos, caminho }: { cfg: TotalpassConfig; servicos
     mutationFn: () => {
       const corpo: TotalpassConfigIn = {
         ativo: f.ativo,
+        ambiente: f.ambiente,
         place_id: f.place_id.trim() || null,
         criar_aluno_automatico: f.criar_aluno_automatico,
         somente_dia: f.somente_dia,
@@ -101,6 +103,13 @@ function Formulario({ cfg, servicos, caminho }: { cfg: TotalpassConfig; servicos
     onSuccess: (r) => {
       setConfirmarToken(false);
       setNovoToken(r.valor);
+      qc.invalidateQueries({ queryKey: ["totalpass-tela"] });
+    },
+  });
+  const registrar = useMutation({
+    mutationFn: () => api.post<{ mensagem: string }>(`${rota}/registrar-webhook`, { endereco_publico: window.location.origin }),
+    onSuccess: (r) => {
+      toast.success("Check-in automático ligado", { description: r.mensagem });
       qc.invalidateQueries({ queryKey: ["totalpass-tela"] });
     },
   });
@@ -161,6 +170,12 @@ function Formulario({ cfg, servicos, caminho }: { cfg: TotalpassConfig; servicos
               remover={remover.place_api_key}
               onRemover={(v) => setRemover((r) => ({ ...r, place_api_key: v }))}
             />
+            <Field label="Ambiente das chaves" dica="Teste = unidade de teste do portal do parceiro (DVP-HML). Produção = academia real.">
+              <NativeSelect value={f.ambiente} onChange={(e) => set("ambiente", e.target.value as TotalpassConfig["ambiente"])}>
+                <option value="producao">Produção</option>
+                <option value="teste">Teste (homologação)</option>
+              </NativeSelect>
+            </Field>
             <Field label="Identificador da unidade no TotalPass (place id)" dica="Usado para reconhecer de qual unidade vem cada evento.">
               <Input value={f.place_id} onChange={(e) => set("place_id", e.target.value)} maxLength={120} />
             </Field>
@@ -173,9 +188,35 @@ function Formulario({ cfg, servicos, caminho }: { cfg: TotalpassConfig; servicos
           </div>
         </section>
 
+        <section className="space-y-3 rounded-xl border border-success/30 bg-success/5 p-4">
+          <h3 className="flex items-center gap-2 text-sm font-semibold">
+            <BadgeCheck className="size-4 text-success-ink" /> Check-in automático
+          </h3>
+          <p className="text-xs text-muted-foreground">
+            O aluno faz o check-in no app do TotalPass e o sistema confirma na hora: cadastra o aluno novo com os dados do TotalPass (nome, CPF,
+            e-mail e telefone), marca a presença na aula e registra a entrada. Os check-ins do dia aparecem na tela inicial.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" disabled={!editar || !chavesOk || registrar.isPending} onClick={() => registrar.mutate()}>
+              {registrar.isPending ? <Loader2 className="animate-spin" /> : <BadgeCheck />}{" "}
+              {cfg.webhook_registrado_em ? "Registrar de novo no TotalPass" : "Ligar check-in automático"}
+            </Button>
+            <span className="text-xs text-muted-foreground">
+              {!chavesOk
+                ? "Salve as duas chaves antes."
+                : cfg.webhook_registrado_em
+                  ? `Ligado em ${dataHora(cfg.webhook_registrado_em)}.`
+                  : "Cadastra no TotalPass o endereço que recebe os check-ins desta unidade."}
+            </span>
+          </div>
+          {!f.criar_aluno_automatico && (
+            <p className="text-xs text-warning-ink">“Criar aluno automaticamente” está desligado: check-in de quem não tem cadastro fica com erro.</p>
+          )}
+        </section>
+
         <section className="space-y-3">
           <h3 className="flex items-center gap-2 text-sm font-semibold">
-            <Webhook className="size-4 text-info-ink" /> Webhook (o TotalPass avisa o sistema)
+            <Webhook className="size-4 text-info-ink" /> Webhook de reservas (o TotalPass avisa o sistema)
           </h3>
           <Field label="Endereço para cadastrar no painel do TotalPass" dica="Método POST. O TotalPass precisa enviar o token abaixo no cabeçalho X-Totalpass-Token.">
             <div className="flex items-center gap-2">
@@ -314,7 +355,7 @@ function Eventos() {
             }}
             opcoes={[
               { value: "todos", label: "Todos" },
-              { value: "processado", label: "Reservas" },
+              { value: "processado", label: "Reservas e check-ins" },
               { value: "cancelado", label: "Cancelados" },
               { value: "erro", label: "Erros" },
               { value: "descartado", label: "Descartados" },
@@ -340,7 +381,9 @@ function Eventos() {
               </thead>
               <tbody className="divide-y">
                 {itens.map((e) => {
-                  const [rot, tom] = ROTULO[e.resultado];
+                  const ehCheckin = e.status === "CHECK_IN_CREATED";
+                  const [rot0, tom] = ROTULO[e.resultado];
+                  const rot = ehCheckin && e.resultado === "processado" ? "Check-in" : rot0;
                   return (
                     <tr key={e.id}>
                       <td className="px-4 py-3 whitespace-nowrap text-muted-foreground">{dataHora(e.recebido_em)}</td>
@@ -348,7 +391,7 @@ function Eventos() {
                         <Pill tom={tom}>{rot}</Pill>
                       </td>
                       <td className="px-3 py-3">
-                        <p className="font-medium">{e.titulo ?? "—"}</p>
+                        <p className="font-medium">{e.titulo ?? (ehCheckin ? "Check-in no app" : "—")}</p>
                         <p className="text-xs text-muted-foreground">{e.aula_em ?? ""}</p>
                       </td>
                       <td className="hidden px-3 py-3 font-mono text-xs text-muted-foreground md:table-cell">{e.documento_mascarado ?? "—"}</td>
@@ -381,7 +424,8 @@ export default function TotalpassPage() {
           <Webhook className="size-5 text-info-ink" /> TotalPass
         </h2>
         <p className="text-sm text-muted-foreground">
-          Recebe os agendamentos do TotalPass e reserva a aula do aluno (cria o aluno pelo CPF, se você permitir). Cada unidade tem as suas chaves.
+          Confirma os check-ins feitos no app do TotalPass e recebe os agendamentos (cria o aluno pelo CPF, se você permitir). Cada unidade tem
+          as suas chaves.
         </p>
       </div>
       {tela.isPending ? (

@@ -13,14 +13,16 @@ from sqlalchemy import func, select
 
 from app.core import audit
 from app.core.deps import Contexto
+from app.core.models import Auditoria
 from app.domain.documentos import so_digitos
 from app.modules.cadastros.models import IntegracaoToken, TipoServico, Unidade
 from app.modules.integracoes import schemas as sc
 from app.modules.integracoes import tokens, totalpass
 from app.modules.integracoes.models import TotalpassConfig, TotalpassEvento
 
-CAMPOS_PUBLICOS = ("ativo", "place_id", "criar_aluno_automatico", "somente_dia", "servico_padrao_id", "sync_ativo")
+CAMPOS_PUBLICOS = ("ativo", "ambiente", "place_id", "criar_aluno_automatico", "somente_dia", "servico_padrao_id", "sync_ativo")
 SEGREDOS = ("partner_api_key", "place_api_key", "webhook_token")
+WEBHOOK_CHECKIN = "/api/webhooks/totalpass/checkin/"
 
 
 def erro(codigo: int, mensagem: str) -> HTTPException:
@@ -98,6 +100,8 @@ def _config_out(u: Unidade, c: TotalpassConfig | None) -> sc.TotalpassConfigOut:
         sync_ultimo_resumo=c.sync_ultimo_resumo if c else None,
         partner_api_key=seg(c.partner_api_key_cifrado if c else None), place_api_key=seg(c.place_api_key_cifrado if c else None),
         webhook_token=seg(c.webhook_token_cifrado if c else None),
+        ambiente=(c.ambiente if c and c.ambiente in totalpass.AMBIENTES else "producao"),
+        webhook_registrado_em=c.webhook_registrado_em if c else None,
     )
 
 
@@ -119,7 +123,8 @@ def config_da_unidade(ctx: Contexto, unidade_id: int, *, criar: bool = False) ->
         raise erro(404, "Unidade não encontrada.")
     c = ctx.db.scalar(select(TotalpassConfig).where(TotalpassConfig.unidade_id == unidade_id))
     if c is None and criar:
-        c = TotalpassConfig(unidade_id=unidade_id, ativo=True, criar_aluno_automatico=True, somente_dia=True, sync_ativo=False)
+        c = TotalpassConfig(unidade_id=unidade_id, ativo=True, criar_aluno_automatico=True, somente_dia=True, sync_ativo=False,
+                            ambiente="producao")
         ctx.db.add(c)
         ctx.db.flush()
     return u, c
@@ -140,6 +145,8 @@ def totalpass_salvar(ctx: Contexto, unidade_id: int, dados: sc.TotalpassConfigIn
     for campo in ("ativo", "criar_aluno_automatico", "somente_dia", "servico_padrao_id", "sync_ativo"):
         setattr(c, campo, getattr(dados, campo))
     c.place_id = (dados.place_id or "").strip() or None
+    if dados.ambiente:
+        c.ambiente = dados.ambiente
     alterados = []
     for nome in SEGREDOS:
         novo = (getattr(dados, nome) or "").strip()
@@ -203,6 +210,61 @@ def totalpass_sincronizar(ctx: Contexto, unidade_id: int, dados: sc.SincronizarI
     ctx.auditar("totalpass.sincronizar", "totalpass_config", c.id, descricao=f"Sincronização manual ({u.nome}) {texto}")
     ctx.db.commit()
     return sc.ResumoSyncOut(resumo=texto, **{**resumo, "dia": dia})
+
+
+def totalpass_registrar_webhook(ctx: Contexto, unidade_id: int, endereco_publico: str) -> str:
+    """Cadastra no TotalPass o webhook CHECKIN desta unidade: <endereço>/api/webhooks/totalpass/checkin/<token>."""
+    from app.core.db import agora
+    from app.modules.integracoes import checkin
+
+    u, c = config_da_unidade(ctx, unidade_id)
+    if c is None:
+        raise erro(409, "Salve a configuração do TotalPass (com as duas chaves) antes de registrar o webhook.")
+    token = totalpass.decifrar(c.webhook_token_cifrado)
+    if not token:
+        token = "tpw_" + secrets.token_urlsafe(32)
+        c.webhook_token_cifrado = totalpass.cifrar(token)
+    url = endereco_publico.rstrip("/") + WEBHOOK_CHECKIN + token
+    try:
+        como = checkin.registrar_webhook(c, url)
+    except totalpass.ErroTotalpass as e:
+        ctx.auditar("totalpass.registrar_webhook", "totalpass_config", c.id, descricao=f"Registro do webhook falhou ({u.nome})")
+        ctx.db.commit()
+        raise erro(502, str(e)) from None
+    c.webhook_registrado_em = agora()
+    ctx.auditar("totalpass.registrar_webhook", "totalpass_config", c.id,
+                descricao=f"Webhook de check-in {como} no TotalPass ({u.nome}, token final {token[-4:]})")
+    ctx.db.commit()
+    return ("Pronto! O TotalPass vai avisar o sistema a cada check-in desta unidade. "
+            "O aluno novo é cadastrado sozinho e o check-in é confirmado na hora.")
+
+
+def totalpass_checkins_hoje(ctx: Contexto) -> sc.CheckinsHojeOut:
+    from app.core.db import agora
+    from app.modules.acesso.servico import inicio_do_dia_utc
+    from app.modules.alunos.models import Aluno
+    from app.modules.integracoes import checkin
+
+    db = ctx.db
+    configurado = bool(db.scalar(select(func.count()).select_from(TotalpassConfig).where(TotalpassConfig.ativo.is_(True))))
+    inicio = inicio_do_dia_utc(agora())
+    evs = list(db.scalars(select(TotalpassEvento).where(TotalpassEvento.status == checkin.TIPO_CHECKIN,
+                                                         TotalpassEvento.recebido_em >= inicio)
+                          .order_by(TotalpassEvento.recebido_em.desc(), TotalpassEvento.id.desc())))
+    ids = {e.aluno_id for e in evs if e.aluno_id}
+    alunos = {a.id: a for a in db.scalars(select(Aluno).where(Aluno.id.in_(ids)))} if ids else {}
+    novos = {i for (i,) in db.execute(select(Auditoria.entidade_id).where(
+        Auditoria.acao == "totalpass.aluno_criar", Auditoria.entidade_id.in_([str(i) for i in ids])))} if ids else set()
+    itens = [sc.CheckinHojeOut(
+        evento_id=e.id, em=e.recebido_em, aluno_id=e.aluno_id,
+        aluno_nome=(alunos[e.aluno_id].nome if e.aluno_id in alunos else None)
+        or str(((e.payload or {}).get("user") or {}).get("name") or "")[:150] or None,
+        aluno_novo=bool(str(e.aluno_id) in novos and alunos.get(e.aluno_id) is not None
+                        and alunos[e.aluno_id].criado_em >= inicio),
+        confirmado=e.resultado == "processado", erro=e.erro) for e in evs[:30]]
+    return sc.CheckinsHojeOut(configurado=configurado or bool(evs), total=len(evs),
+                              confirmados=sum(1 for e in evs if e.resultado == "processado"),
+                              novos=sum(1 for i in itens if i.aluno_novo), itens=itens)
 
 
 # ------------------------------------------------------------------------------------------------ TotalPass: eventos

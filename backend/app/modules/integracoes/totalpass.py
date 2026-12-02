@@ -42,6 +42,15 @@ log = logging.getLogger(__name__)
 
 FUSO = ZoneInfo("America/Sao_Paulo")
 URL_BASE_PADRAO = "https://booking-api.totalpass.com"
+# Hosts oficiais (dev.totalpass.com, OpenAPI "servers"). "teste" = unidade de teste do portal do parceiro (staging).
+URLS = {
+    "producao": {"booking": URL_BASE_PADRAO, "checkin": "https://gym-service-api.totalpass.com"},
+    "teste": {"booking": "https://booking-api.staging.totalpass.com", "checkin": "https://gym-service-api.staging.totalpass.com"},
+}
+AMBIENTES = tuple(URLS)
+TIPO_CHECKIN = "CHECK_IN_CREATED"
+# A validação do check-in é um POST no `endpoint` que vem no próprio aviso; só aceitamos hosts do TotalPass (evita SSRF).
+HOSTS_VALIDACAO = (".totalpass.com", ".totalpass.com.br", ".totalpass.com.mx")
 STATUS_CANCELAMENTO = {"canceled", "cancelled", "inactive"}
 RESULTADOS_FINAIS = ("processado", "cancelado")  # não reprocessar
 
@@ -76,14 +85,24 @@ def final_do_segredo(valor_cifrado: str | None) -> str | None:
 # ------------------------------------------------------------------------------------------------ cliente HTTP
 class ClienteTotalpass:
     def __init__(self, base_url: str | None = None, *, transport: httpx.BaseTransport | None = None, timeout: float = 20):
+        self._base_fixa = base_url
         self.base_url = (base_url or os.environ.get("TOTALPASS_BOOKING_BASE_URL") or URL_BASE_PADRAO).rstrip("/")
+        self.checkin_url = (os.environ.get("TOTALPASS_CHECKIN_BASE_URL") or URLS["producao"]["checkin"]).rstrip("/")
         self._http = httpx.Client(transport=transport, timeout=timeout)
+
+    def configurar(self, ambiente: str) -> ClienteTotalpass:
+        """Escolhe os hosts do ambiente (producao | teste). Variáveis de ambiente só valem para produção."""
+        if ambiente == "teste":
+            if not self._base_fixa:
+                self.base_url = URLS["teste"]["booking"]
+            self.checkin_url = URLS["teste"]["checkin"]
+        return self
 
     def fechar(self) -> None:
         self._http.close()
 
-    def autenticar(self, partner_api_key: str, place_api_key: str) -> str:
-        resp = self._http.post(f"{self.base_url}/partner/auth",
+    def _auth(self, base: str, partner_api_key: str, place_api_key: str) -> str:
+        resp = self._http.post(f"{base}/partner/auth",
                                json={"partner_api_key": partner_api_key, "place_api_key": place_api_key})
         resp.raise_for_status()
         dados = resp.json() if resp.content else {}
@@ -91,6 +110,40 @@ class ClienteTotalpass:
         if not token:
             raise ErroTotalpass("O TotalPass respondeu sem token de acesso.")
         return token
+
+    def autenticar(self, partner_api_key: str, place_api_key: str) -> str:
+        return self._auth(self.base_url, partner_api_key, place_api_key)
+
+    def autenticar_checkin(self, partner_api_key: str, place_api_key: str) -> str:
+        """JWT (24 h) da API de controle de acesso (check-in)."""
+        return self._auth(self.checkin_url, partner_api_key, place_api_key)
+
+    def listar_webhooks(self, token: str) -> list[dict]:
+        resp = self._http.get(f"{self.checkin_url}/partner/webhook/get", headers={"Authorization": f"Bearer {token}"})
+        if resp.status_code == 404:
+            return []
+        resp.raise_for_status()
+        dados = resp.json() if resp.content else {}
+        itens = dados.get("webhooks") if isinstance(dados, dict) else dados
+        return [x for x in (itens or []) if isinstance(x, dict)]
+
+    def registrar_webhook(self, token: str, url: str) -> str:
+        """Cria (ou atualiza, se já houver) o webhook do tipo CHECKIN. Devolve "criado" ou "atualizado"."""
+        corpo = {"webhook_url": url, "webhook_type": "CHECKIN"}
+        cab = {"Authorization": f"Bearer {token}"}
+        existe = any(str(w.get("webhook_type") or "").upper() == "CHECKIN" for w in self.listar_webhooks(token))
+        if existe:
+            self._http.put(f"{self.checkin_url}/partner/webhook/update", json=corpo, headers=cab).raise_for_status()
+            return "atualizado"
+        self._http.post(f"{self.checkin_url}/partner/webhook/create", json=corpo, headers=cab).raise_for_status()
+        return "criado"
+
+    def validar_checkin(self, endpoint: str, token: str | None = None) -> httpx.Response:
+        """POST no endpoint de confirmação que veio no aviso. Devolve a resposta (quem chama interpreta 200/404/422)."""
+        cab = {"Accept": "application/json"}
+        if token:
+            cab["Authorization"] = f"Bearer {token}"
+        return self._http.post(endpoint, headers=cab)
 
     def listar_slots(self, token: str, de: str, ate: str, place_id: str = "") -> list[dict]:
         params = {"slotDateFrom": de, "slotDateTo": ate}
@@ -140,12 +193,16 @@ def _chaves(cfg: TotalpassConfig) -> tuple[str, str]:
     return pk, lk
 
 
+def cliente_da_config(cfg: TotalpassConfig, cliente: ClienteTotalpass | None = None) -> ClienteTotalpass:
+    return (cliente or novo_cliente()).configurar(getattr(cfg, "ambiente", None) or "producao")
+
+
 def testar_conexao(cfg: TotalpassConfig, cliente: ClienteTotalpass | None = None) -> None:
     """Autentica no TotalPass com as chaves guardadas. Levanta `ErroTotalpass` (mensagem sem segredo)."""
     pk, lk = _chaves(cfg)
-    c = cliente or novo_cliente()
+    c = cliente_da_config(cfg, cliente)
     try:
-        c.autenticar(pk, lk)
+        c.autenticar_checkin(pk, lk)
     except Exception as exc:  # noqa: BLE001 - traduzido para mensagem segura
         raise _traduzir_http(exc) from None
     finally:
@@ -380,7 +437,7 @@ def processar_payload(
 def sincronizar_dia(db: Session, cfg: TotalpassConfig, dia: date, cliente: ClienteTotalpass | None = None) -> dict:
     """Consulta `/partner/slot` do dia e processa cada slot como um evento. Devolve o resumo (contagens)."""
     pk, lk = _chaves(cfg)
-    c = cliente or novo_cliente()
+    c = cliente_da_config(cfg, cliente)
     try:
         token = c.autenticar(pk, lk)
         slots = c.listar_slots(token, dia.isoformat(), dia.isoformat(), cfg.place_id or "")

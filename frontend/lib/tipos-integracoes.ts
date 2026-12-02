@@ -37,6 +37,29 @@ export interface TotalpassConfig {
   partner_api_key: Segredo;
   place_api_key: Segredo;
   webhook_token: Segredo;
+  ambiente: AmbienteTotalpass;
+  webhook_registrado_em: string | null;
+}
+
+export type AmbienteTotalpass = "producao" | "teste";
+
+/** Check-ins do TotalPass de hoje (tela inicial). */
+export interface CheckinHoje {
+  evento_id: number;
+  em: string;
+  aluno_id: number | null;
+  aluno_nome: string | null;
+  aluno_novo: boolean;
+  confirmado: boolean;
+  erro: string | null;
+}
+
+export interface CheckinsHoje {
+  configurado: boolean;
+  total: number;
+  confirmados: number;
+  novos: number;
+  itens: CheckinHoje[];
 }
 
 export interface TotalpassTela {
@@ -49,6 +72,7 @@ export type SegredoNome = "partner_api_key" | "place_api_key" | "webhook_token";
 
 export interface TotalpassConfigIn {
   ativo: boolean;
+  ambiente: AmbienteTotalpass;
   place_id: string | null;
   criar_aluno_automatico: boolean;
   somente_dia: boolean;

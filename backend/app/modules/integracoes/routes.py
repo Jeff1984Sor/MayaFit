@@ -18,13 +18,15 @@ from sqlalchemy.orm import Session
 from app.core import ratelimit
 from app.core.db import get_db
 from app.core.deps import Ctx
+from app.core.permissoes import adicionar_regras
 from app.core.schemas import Mensagem
-from app.modules.integracoes import api_externa, servico, totalpass
+from app.modules.integracoes import api_externa, checkin, servico, totalpass
 from app.modules.integracoes import schemas as sc
 from app.modules.integracoes.models import TotalpassConfig
 
 router = APIRouter(prefix="/integracoes", tags=["integracoes"])
 router_publico = APIRouter()
+adicionar_regras([("GET", r"/integracoes/totalpass/checkins-hoje", "alunos.ver")])
 router_publico.include_router(api_externa.router)
 
 # --------------------------------------------------------------------------------------------- tokens de API
@@ -86,6 +88,18 @@ def totalpass_sincronizar(unidade_id: int, dados: sc.SincronizarIn, ctx: Ctx):
     return servico.totalpass_sincronizar(ctx, unidade_id, dados)
 
 
+@router.post("/totalpass/{unidade_id:int}/registrar-webhook", response_model=Mensagem)
+def totalpass_registrar_webhook(unidade_id: int, dados: sc.RegistrarWebhookIn, ctx: Ctx):
+    """Cadastra no TotalPass o endereço que recebe os check-ins desta unidade (gera o token se faltar)."""
+    return Mensagem(mensagem=servico.totalpass_registrar_webhook(ctx, unidade_id, dados.endereco_publico))
+
+
+@router.get("/totalpass/checkins-hoje", response_model=sc.CheckinsHojeOut)
+def totalpass_checkins_hoje(ctx: Ctx):
+    """Check-ins do TotalPass de hoje (tela inicial). Liberado para quem vê alunos."""
+    return servico.totalpass_checkins_hoje(ctx)
+
+
 @router.get("/totalpass/eventos", response_model=sc.ListaEventosOut)
 def totalpass_eventos(ctx: Ctx, resultado: str | None = Query(None, pattern="^(processado|cancelado|descartado|erro|pendente)$"),
                       pagina: int = Query(1, ge=1), por_pagina: int = Query(25, ge=1, le=100)):
@@ -106,6 +120,10 @@ def autenticar_webhook(
     """Token OBRIGATÓRIO (comparado em tempo constante). Devolve os ids das configurações cujo token confere.
 
     Sem nenhum token configurado no sistema a rota RECUSA (o antigo aceitava qualquer POST nesse caso)."""
+    return _conferir_token(request, db, x_totalpass_token)
+
+
+def _conferir_token(request: Request, db: Session, recebido_txt: str | None) -> list[int]:
     ratelimit.verificar(request, "webhook-totalpass", LIMITE_WEBHOOK_POR_IP, 60, db=db)
     tamanho = request.headers.get("content-length")
     if tamanho and tamanho.isdigit() and int(tamanho) > TAMANHO_MAXIMO_WEBHOOK:
@@ -115,10 +133,10 @@ def autenticar_webhook(
     configurados = [(i, t) for i, t in configurados if t]
     if not configurados:
         raise HTTPException(403, "Webhook do TotalPass não configurado: cadastre o token em Configurações > Integrações.")
-    if not x_totalpass_token:
+    if not recebido_txt:
         ratelimit.verificar(request, "webhook-totalpass-falha", LIMITE_FALHAS_WEBHOOK_POR_IP, 300, db=db)
         raise HTTPException(401, "Token ausente.")
-    recebido = x_totalpass_token.encode()
+    recebido = recebido_txt.encode()
     # percorre TODOS (sem curto-circuito) e compara em tempo constante
     conferem = [i for i, t in configurados if hmac.compare_digest(t.encode(), recebido)]
     if not conferem:
@@ -143,6 +161,8 @@ def webhook_totalpass(
                              "error": "Não foi possível identificar a unidade (place) do evento."}, status_code=400)
     if not cfg.ativo:
         return JSONResponse({"ok": True, "warning": "Integracao desativada."}, status_code=202)
+    if checkin.eh_checkin(payload):
+        return _responder_checkin(db, cfg, payload)
     r = totalpass.processar_payload(db, cfg, payload, origem="webhook")
     if r.resultado == "duplicado":
         return {"ok": True, "duplicado": True, "reserva_id": r.reserva_id}
@@ -151,3 +171,29 @@ def webhook_totalpass(
     if r.resultado == "erro":
         return JSONResponse({"detail": r.mensagem, "error": r.mensagem}, status_code=400)
     return {"ok": True, "reserva_id": r.reserva_id, "resultado": r.resultado}
+
+
+def _responder_checkin(db: Session, cfg: TotalpassConfig, payload: dict) -> Any:
+    r = checkin.processar(db, cfg, payload, origem="webhook")
+    # 200 mesmo com erro de regra: o motivo fica no evento (Integrações > TotalPass) e reenviar não resolveria
+    return {"ok": r.resultado != "erro", "resultado": r.resultado, "aluno_id": r.aluno_id, "aluno_novo": r.aluno_novo,
+            "mensagem": r.mensagem}
+
+
+@router_publico.post("/webhooks/totalpass/checkin/{token}", tags=["integracoes (webhook)"])
+def webhook_totalpass_checkin(
+    token: str,
+    request: Request,
+    db: Annotated[Session, Depends(get_db)],
+    payload: Annotated[dict[str, Any], Body()],
+):
+    """Webhook CHECKIN registrado no TotalPass. O TotalPass não manda cabeçalho próprio: o token vai no caminho."""
+    config_ids = _conferir_token(request, db, token)
+    configs = list(db.scalars(select(TotalpassConfig).where(TotalpassConfig.id.in_(config_ids)).order_by(TotalpassConfig.id)))
+    cfg = configs[0]
+    if not cfg.ativo:
+        return JSONResponse({"ok": True, "warning": "Integracao desativada."}, status_code=202)
+    if not checkin.eh_checkin(payload):
+        r = totalpass.processar_payload(db, cfg, payload, origem="webhook")
+        return {"ok": r.ok, "resultado": r.resultado, "reserva_id": r.reserva_id}
+    return _responder_checkin(db, cfg, payload)

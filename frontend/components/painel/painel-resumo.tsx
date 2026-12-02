@@ -35,6 +35,7 @@ import { moeda, numero, toNum } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { ResumoPainel } from "@/lib/tipos-painel";
 
+import { CheckinsTotalpass } from "./checkins-totalpass";
 import { GraficoAulasPorMes } from "./graficos-painel";
 import {
   ItemAlerta,
@@ -170,6 +171,7 @@ export function PainelResumo() {
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
+        <CheckinsTotalpass />
         {(carregando || r?.proximas_aulas.visivel) && (
           <Secao
             titulo="Próximas aulas de hoje"

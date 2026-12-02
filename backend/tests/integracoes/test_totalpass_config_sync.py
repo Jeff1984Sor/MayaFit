@@ -151,7 +151,7 @@ def test_testar_conexao_ok(client, full, cfg_url, configurado):
     r = client.post(cfg_url + "/testar", headers=full)
     assert r.status_code == 200 and "OK" in r.json()["mensagem"]
     assert [c.url.path for c in srv.chamadas] == ["/partner/auth"]
-    assert str(srv.chamadas[0].url).startswith(BASE)
+    assert srv.chamadas[0].url.host == "gym-service-api.totalpass.com"  # testa a API de check-in (controle de acesso)
 
 
 def test_testar_conexao_chave_recusada_nao_vaza_a_chave(client, db, full, cfg_url, configurado, caplog):

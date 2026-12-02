@@ -82,6 +82,9 @@ class TotalpassConfig(Base, Timestamped, CodigoLegado):
     sync_ativo: Mapped[bool] = mapped_column(Boolean, default=False)  # sincronização agendada (desligada por padrão)
     sync_ultimo_em: Mapped[datetime | None] = mapped_column(UtcDateTime())
     sync_ultimo_resumo: Mapped[str | None] = mapped_column(String(300))
+    # --- aditivo (check-in, 0160): ambiente das chaves e quando o webhook de CHECKIN foi registrado no TotalPass
+    ambiente: Mapped[str] = mapped_column(String(10), default="producao", server_default="producao")  # producao | teste
+    webhook_registrado_em: Mapped[datetime | None] = mapped_column(UtcDateTime())
 
 
 class TotalpassEvento(Base, CodigoLegado):
@@ -102,6 +105,8 @@ class TotalpassEvento(Base, CodigoLegado):
     resultado: Mapped[str | None] = mapped_column(String(20))  # processado | cancelado | descartado | erro
     reserva_id: Mapped[int | None] = mapped_column(ForeignKey("reserva.id", ondelete="SET NULL"))
     origem: Mapped[str | None] = mapped_column(String(10))  # webhook | sync
+    # --- aditivo (check-in, 0160): aluno do check-in (para a tela inicial e a lista de eventos)
+    aluno_id: Mapped[int | None] = mapped_column(ForeignKey("aluno.id", ondelete="SET NULL"), index=True)
 
     __table_args__ = (
         Index("ix_totalpass_evento_event_id", "event_id"),

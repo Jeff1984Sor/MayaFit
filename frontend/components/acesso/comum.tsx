@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2, Hand, KeyRound, QrCode, ScanFace, XCircle } from "lucide-react";
+import { BadgeCheck, CheckCircle2, Hand, KeyRound, QrCode, ScanFace, XCircle } from "lucide-react";
 import { toast } from "sonner";
 
 import { executarPlano } from "@/components/acesso/catraca-local";
@@ -16,6 +16,7 @@ export const ICONE_METODO: Record<Metodo, React.ComponentType<{ className?: stri
   codigo: KeyRound,
   qr: QrCode,
   manual: Hand,
+  totalpass: BadgeCheck,
 };
 
 export function MetodoTag({ metodo, className }: { metodo: Metodo; className?: string }) {

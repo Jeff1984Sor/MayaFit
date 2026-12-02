@@ -1,6 +1,6 @@
 // Tipos do módulo Controle de acesso (espelham backend/app/modules/acesso/schemas.py).
 
-export type Metodo = "facial" | "cpf" | "codigo" | "qr" | "manual";
+export type Metodo = "facial" | "cpf" | "codigo" | "qr" | "manual" | "totalpass";
 export type ModoCatraca = "totem" | "agente" | "servidor";
 export type DriverCatraca = "controlid" | "henry" | "simulado";
 
@@ -10,6 +10,7 @@ export const ROTULO_METODO: Record<Metodo, string> = {
   codigo: "Código + PIN",
   qr: "QR do app",
   manual: "Liberação manual",
+  totalpass: "Check-in TotalPass",
 };
 
 export const ROTULO_MODO: Record<ModoCatraca, string> = {

@@ -22,6 +22,7 @@ class MetodoAcesso(enum.StrEnum):
     codigo = "codigo"
     qr = "qr"
     manual = "manual"
+    totalpass = "totalpass"  # check-in feito no app do TotalPass e validado pela integração
 
 
 class Sentido(enum.StrEnum):

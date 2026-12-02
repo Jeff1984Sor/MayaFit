@@ -59,6 +59,8 @@ class TotalpassConfigOut(Base):
     partner_api_key: SegredoOut
     place_api_key: SegredoOut
     webhook_token: SegredoOut
+    ambiente: Literal["producao", "teste"] = "producao"
+    webhook_registrado_em: datetime | None = None
 
 
 class ServicoOpcao(Base):
@@ -74,6 +76,7 @@ class TotalpassTelaOut(Base):
 
 class TotalpassConfigIn(Base):
     ativo: bool = True
+    ambiente: Literal["producao", "teste"] | None = None  # ausente = manter
     place_id: str | None = Field(default=None, max_length=120)
     criar_aluno_automatico: bool = True
     somente_dia: bool = True
@@ -91,6 +94,30 @@ class WebhookTokenOut(Base):
 
     valor: str
     final: str
+
+
+class RegistrarWebhookIn(Base):
+    """Endereço público do sistema (ex.: https://estudio.exemplo.com.br); o caminho do webhook é acrescentado aqui."""
+
+    endereco_publico: str = Field(min_length=10, max_length=200, pattern=r"^https://[^\s/]+(/[^\s]*)?$")
+
+
+class CheckinHojeOut(Base):
+    evento_id: int
+    em: datetime
+    aluno_id: int | None
+    aluno_nome: str | None
+    aluno_novo: bool
+    confirmado: bool
+    erro: str | None
+
+
+class CheckinsHojeOut(Base):
+    configurado: bool  # alguma unidade com TotalPass ativo (sem isso, a tela inicial esconde o quadro)
+    total: int
+    confirmados: int
+    novos: int
+    itens: list[CheckinHojeOut]
 
 
 class SincronizarIn(Base):

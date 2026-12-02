@@ -111,3 +111,31 @@ cd C:\Users\JeffersonFernandes\Projetos\Pilates\PilatesFinal\backend
 $env:PYTHONDONTWRITEBYTECODE="1"
 <venv antigo>\Scripts\python.exe <repo novo>\backend\tests\integracoes\golden\gerar_golden_antigo.py --saida <repo novo>\backend\tests\integracoes\golden\api_antiga.json
 ```
+
+## TotalPass: check-in automático (Access Control), 02/12/2026
+Fonte: dev.totalpass.com (Authenticate, Access Control, Create Webhook, Validate Checkin).
+
+**Fluxo**
+1. **Ligar check-in automático** (`POST /api/integracoes/totalpass/{unidade}/registrar-webhook`, `{endereco_publico}`, só https):
+   - autentica com `POST /partner/auth` (`partner_api_key` + `place_api_key`, JWT de 24 h);
+   - cria ou atualiza o webhook `CHECKIN` (`/partner/webhook/get|create|update`) apontando para `<endereço>/api/webhooks/totalpass/checkin/<token>`.
+   - O TotalPass não manda cabeçalho próprio, por isso o token vai no caminho. O token é gerado se faltar e é comparado em tempo constante, como no `X-Totalpass-Token`.
+2. **Aviso `CHECK_IN_CREATED`** (`checkin.processar`):
+   - acha o aluno pelo CPF ou o cria (se `criar_aluno_automatico`; CPF precisa ser válido); reativa o aluno inativo;
+   - confirma com `POST` no `endpoint` do aviso. Só são aceitos hosts https `*.totalpass.com`, `*.totalpass.com.br` e `*.totalpass.com.mx` (proteção contra SSRF). Um 401 leva a autenticar e tentar de novo;
+   - um 422 é traduzido pelo `label` (`check_in_expired_alert`, `check_in_not_available`);
+   - marca "chegou" na reserva de hoje que começa entre 60 min antes e 90 min depois;
+   - grava `acesso_registro` com o método novo `totalpass`.
+   - O aluno novo fica cadastrado mesmo se a confirmação falhar.
+   - Idempotência: sha256 do `endpoint` (`event_id = "ck:..."`). Um erro pode ser reenviado.
+   - Resposta: sempre 200, com `ok`, `resultado` e `mensagem`; o motivo fica no evento.
+   - A rota antiga com cabeçalho também aceita esse tipo de aviso.
+3. **Tela inicial:** `GET /api/integracoes/totalpass/checkins-hoje` (permissão `alunos.ver`; Full e Secretária) alimenta o quadro "Check-ins TotalPass hoje", que fica escondido se nenhuma unidade tem TotalPass ativo.
+
+**Ambiente** (`totalpass_config.ambiente`, migração `0160`): `producao` ou `teste`. Teste usa `*.staging.totalpass.com`, que é a unidade de teste DVP-HML do portal do parceiro.
+
+**Pendências com o TotalPass** (a documentação não cobre)
+- Host de produção do endpoint de confirmação: o código usa o que vem no aviso.
+- Política de reenvio do webhook.
+- Se o CPF chega completo no aviso.
+- Homologação: enviar e-mail a tp.integracoes@totalpass.com.br com nome do integrador, módulos (Check-in / Controle de acesso) e os dados do usuário de teste.
